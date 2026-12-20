@@ -1,0 +1,10 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="80" height="80" viewBox="0 0 80 80">
+  <rect width="80" height="80" rx="16" fill="#1a1a3e"/>
+  <path d="M20 28 Q24 22 28 22 Q32 22 36 28 Q40 34 44 28 Q48 22 52 22 Q56 22 60 28 Q64 34 60 40 Q56 46 60 52 Q60 58 56 64 Q52 70 48 70 Q44 70 40 66 Q36 62 32 58 Q28 54 24 60 Q20 66 20 60 Q20 54 24 48 Q28 42 28 36 Q28 30 24 30 Q20 30 20 38 Q20 46 24 52 Q28 58 32 62 Q36 66 40 62 Q44 58 48 52 Q52 46 52 38 Q52 30 48 30 Q44 30 40 34 Q36 38 32 34 Q28 30 24 30 Q20 30 20 38" fill="url(#grad)"/>
+  <defs>
+    <linearGradient id="grad" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" style="stop-color:#00d4ff;stop-opacity:1"/>
+      <stop offset="100%" style="stop-color:#7c3aed;stop-opacity:1"/>
+    </linearGradient>
+  </defs>
+</svg>

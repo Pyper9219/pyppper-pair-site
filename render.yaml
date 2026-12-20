@@ -1,0 +1,10 @@
+services:
+  - type: web
+    name: pyppper-pair-site
+    runtime: node
+    plan: free
+    buildCommand: npm install --legacy-peer-deps
+    startCommand: node server.js
+    envVars:
+      - key: NODE_ENV
+        value: production

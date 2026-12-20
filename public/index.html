@@ -1,0 +1,182 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>PYPPER MD - Pair Your Bot</title>
+  <style>
+    * { box-sizing: border-box; margin: 0; padding: 0; }
+    body { font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif; background: linear-gradient(135deg, #0f0f23 0%, #1a1a3e 100%); min-height: 100vh; display: flex; align-items: center; justify-content: center; padding: 20px; color: #fff; }
+    .container { background: rgba(255,255,255,0.05); border: 1px solid rgba(255,255,255,0.1); border-radius: 20px; padding: 40px; max-width: 480px; width: 100%; backdrop-filter: blur(10px); }
+    .logo { text-align: center; margin-bottom: 30px; }
+    .logo img { width: 80px; height: 80px; border-radius: 20px; margin-bottom: 15px; }
+    .logo h1 { font-size: 1.8rem; font-weight: 700; background: linear-gradient(135deg, #00d4ff 0%, #7c3aed 100%); -webkit-background-clip: text; -webkit-text-fill-color: transparent; }
+    .logo p { color: rgba(255,255,255,0.6); font-size: 0.95rem; }
+    .step { display: none; animation: fadeIn 0.3s ease; }
+    .step.active { display: block; }
+    @keyframes fadeIn { from { opacity: 0; transform: translateY(10px); } to { opacity: 1; transform: translateY(0); } }
+    .input-group { margin-bottom: 20px; }
+    label { display: block; margin-bottom: 8px; font-weight: 500; color: rgba(255,255,255,0.9); }
+    input[type="tel"] { width: 100%; padding: 14px 16px; border: 1px solid rgba(255,255,255,0.2); border-radius: 12px; background: rgba(255,255,255,0.05); color: #fff; font-size: 1rem; outline: none; transition: border-color 0.2s; }
+    input[type="tel"]:focus { border-color: #00d4ff; }
+    .btn { width: 100%; padding: 14px; border: none; border-radius: 12px; font-size: 1rem; font-weight: 600; cursor: pointer; transition: all 0.2s; }
+    .btn-primary { background: linear-gradient(135deg, #00d4ff 0%, #7c3aed 100%); color: #fff; }
+    .btn-primary:hover { transform: translateY(-2px); box-shadow: 0 8px 24px rgba(0,212,255,0.3); }
+    .btn-primary:disabled { opacity: 0.6; cursor: not-allowed; transform: none; }
+    .pair-code { background: rgba(0,0,0,0.3); border: 2px solid rgba(0,212,255,0.5); border-radius: 12px; padding: 20px; text-align: center; margin: 20px 0; }
+    .pair-code .label { color: rgba(255,255,255,0.6); font-size: 0.85rem; text-transform: uppercase; letter-spacing: 1px; margin-bottom: 8px; }
+    .pair-code .code { font-size: 2.5rem; font-weight: 700; letter-spacing: 6px; color: #00d4ff; font-family: monospace; }
+    .instructions { background: rgba(124,58,237,0.15); border: 1px solid rgba(124,58,237,0.3); border-radius: 12px; padding: 16px; margin: 20px 0; font-size: 0.9rem; line-height: 1.6; }
+    .instructions ol { padding-left: 20px; }
+    .instructions li { margin-bottom: 8px; }
+    .session-output { background: rgba(0,0,0,0.4); border: 1px solid rgba(255,255,255,0.1); border-radius: 12px; padding: 16px; margin: 20px 0; max-height: 200px; overflow: auto; font-family: monospace; font-size: 0.75rem; line-height: 1.5; word-break: break-all; }
+    .spinner { display: inline-block; width: 20px; height: 20px; border: 2px solid rgba(255,255,255,0.3); border-top-color: #00d4ff; border-radius: 50%; animation: spin 1s linear infinite; margin-right: 10px; vertical-align: middle; }
+    @keyframes spin { to { transform: rotate(360deg); } }
+    .status { text-align: center; padding: 20px; color: rgba(255,255,255,0.7); }
+    .success-icon { width: 64px; height: 64px; border-radius: 50%; background: linear-gradient(135deg, #10b981 0%, #059669 100%); display: inline-flex; align-items: center; justify-content: center; margin-bottom: 16px; }
+    .copy-btn { background: rgba(255,255,255,0.1); border: 1px solid rgba(255,255,255,0.2); color: #fff; padding: 10px 20px; border-radius: 8px; cursor: pointer; margin-top: 10px; transition: all 0.2s; }
+    .copy-btn:hover { background: rgba(255,255,255,0.2); }
+    .copy-btn.copied { background: #10b981; border-color: #10b981; }
+    .footer { text-align: center; margin-top: 30px; color: rgba(255,255,255,0.4); font-size: 0.85rem; }
+    .footer a { color: #00d4ff; text-decoration: none; }
+  </style>
+</head>
+<body>
+  <div class="container">
+    <div class="logo">
+      <img src="/pyppper-icon.svg" alt="PYPPER MD" style="width:80px;height:80px;border-radius:20px;" onerror="this.style.display='none'">
+      <h1>PYPPER MD</h1>
+      <p>WhatsApp Bot Pairing</p>
+    </div>
+
+    <!-- Step 1: Enter Phone Number -->
+    <div class="step active" id="step1">
+      <div class="input-group">
+        <label>WhatsApp Phone Number</label>
+        <input type="tel" id="phoneInput" placeholder="254712345678" autocomplete="tel">
+      </div>
+      <button class="btn btn-primary" id="pairBtn" onclick="requestPairCode()">Generate Pairing Code</button>
+    </div>
+
+    <!-- Step 2: Show Pairing Code -->
+    <div class="step" id="step2">
+      <div class="status">
+        <div class="spinner" id="spinner"></div>
+        <span id="statusText">Generating pairing code...</span>
+      </div>
+    </div>
+
+    <!-- Step 3: Display Code & Instructions -->
+    <div class="step" id="step3">
+      <div class="pair-code">
+        <div class="label">Your Pairing Code</div>
+        <div class="code" id="pairCodeDisplay">-</div>
+      </div>
+      <div class="instructions">
+        <strong>How to pair:</strong>
+        <ol>
+          <li>Open <strong>WhatsApp</strong> on your phone</li>
+          <li>Go to <strong>Settings → Linked Devices</strong></li>
+          <li>Tap <strong>Link a Device</strong></li>
+          <li>Tap <strong>Link with phone number</strong></li>
+          <li>Enter the code above: <strong id="codeForInstructions"></strong></li>
+        </ol>
+      </div>
+      <button class="btn btn-primary" id="checkBtn" onclick="checkSession()">Check if Paired</button>
+      <div style="margin-top: 15px; color: rgba(255,255,255,0.5); font-size: 0.85rem;">Waiting for you to enter the code in WhatsApp...</div>
+    </div>
+
+    <!-- Step 4: Success - Show Session ID -->
+    <div class="step" id="step4">
+      <div class="success-icon">
+        <svg width="32" height="32" viewBox="0 0 24 24" fill="none" stroke="white" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"><polyline points="20 6 9 17 4 12"></polyline></svg>
+      </div>
+      <h2 style="margin-bottom: 10px;">Successfully Paired!</h2>
+      <p style="color: rgba(255,255,255,0.7); margin-bottom: 20px;">Your PYPPER MD session is ready</p>
+      <div class="session-output" id="sessionOutput"></div>
+      <button class="copy-btn" id="copyBtn" onclick="copySession()">Copy Session ID</button>
+      <p style="margin-top: 15px; color: rgba(255,255,255,0.5); font-size: 0.85rem;">Add this to your <code>.env</code> as <code>SESSION_ID</code></p>
+    </div>
+
+    <div class="footer">
+      <p>Made with ❤️ for <a href="https://github.com/mradminblue/pypppermd">PYPPER MD</a></p>
+    </div>
+  </div>
+
+  <script>
+    let currentSessionId = null;
+
+    function showStep(step) {
+      document.querySelectorAll('.step').forEach(s => s.classList.remove('active'));
+      document.getElementById(`step${step}`).classList.add('active');
+    }
+
+    async function requestPairCode() {
+      const phone = document.getElementById('phoneInput').value.trim();
+      if (!phone) { alert('Enter your phone number'); return; }
+
+      showStep(2);
+      document.getElementById('statusText').textContent = 'Generating pairing code...';
+
+      try {
+        const res = await fetch('/api/pair', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ phoneNumber: phone })
+        });
+        const data = await res.json();
+        if (!data.success) throw new Error(data.error);
+
+        currentSessionId = data.sessionId;
+        document.getElementById('pairCodeDisplay').textContent = data.pairingCode;
+        document.getElementById('codeForInstructions').textContent = data.pairingCode;
+        showStep(3);
+      } catch (err) {
+        alert('Error: ' + err.message);
+        showStep(1);
+      }
+    }
+
+    async function checkSession() {
+      if (!currentSessionId) return;
+      
+      document.getElementById('checkBtn').disabled = true;
+      document.getElementById('checkBtn').innerHTML = '<div class="spinner"></div>Checking...';
+
+      try {
+        const res = await fetch('/api/session', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ sessionId: currentSessionId })
+        });
+        const data = await res.json();
+        
+        if (data.success && data.paired) {
+          document.getElementById('sessionOutput').textContent = data.sessionId;
+          showStep(4);
+        } else {
+          document.getElementById('checkBtn').disabled = false;
+          document.getElementById('checkBtn').textContent = 'Check if Paired';
+          alert('Not paired yet. Enter the code in WhatsApp and try again.');
+        }
+      } catch (err) {
+        document.getElementById('checkBtn').disabled = false;
+        document.getElementById('checkBtn').textContent = 'Check if Paired';
+        alert('Error: ' + err.message);
+      }
+    }
+
+    async function copySession() {
+      const text = document.getElementById('sessionOutput').textContent;
+      await navigator.clipboard.writeText(text);
+      const btn = document.getElementById('copyBtn');
+      btn.textContent = 'Copied!';
+      btn.classList.add('copied');
+      setTimeout(() => {
+        btn.textContent = 'Copy Session ID';
+        btn.classList.remove('copied');
+      }, 2000);
+    }
+  </script>
+</body>
+</html>
