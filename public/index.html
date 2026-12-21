@@ -82,7 +82,7 @@
           <li>Enter the code above: <strong id="codeForInstructions"></strong></li>
         </ol>
       </div>
-      <button class="btn btn-primary" id="checkBtn" onclick="checkSession()">Check if Paired</button>
+      <button class="btn btn-primary" id="checkBtn" onclick="checkPairStatus()">Check Status</button>
       <div style="margin-top: 15px; color: rgba(255,255,255,0.5); font-size: 0.85rem;">Waiting for you to enter the code in WhatsApp...</div>
     </div>
 
@@ -111,6 +111,9 @@
       document.getElementById(`step${step}`).classList.add('active');
     }
 
+    let pollInterval = null;
+    let pairingStartTime = null;
+
     async function requestPairCode() {
       const phone = document.getElementById('phoneInput').value.trim();
       if (!phone) { alert('Enter your phone number'); return; }
@@ -130,39 +133,45 @@
         currentSessionId = data.sessionId;
         document.getElementById('pairCodeDisplay').textContent = data.pairingCode;
         document.getElementById('codeForInstructions').textContent = data.pairingCode;
+        pairingStartTime = Date.now();
         showStep(3);
+        startPairingPoll();
       } catch (err) {
         alert('Error: ' + err.message);
         showStep(1);
       }
     }
 
-    async function checkSession() {
+    function startPairingPoll() {
+      if (pollInterval) clearInterval(pollInterval);
+      // Poll every 3 seconds for pairing completion
+      pollInterval = setInterval(checkPairStatus, 3000);
+      // Also check immediately
+      checkPairStatus();
+    }
+
+    async function checkPairStatus() {
       if (!currentSessionId) return;
-      
-      document.getElementById('checkBtn').disabled = true;
-      document.getElementById('checkBtn').innerHTML = '<div class="spinner"></div>Checking...';
 
       try {
-        const res = await fetch('/api/session', {
+        const res = await fetch('/api/pair-status', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({ sessionId: currentSessionId })
         });
         const data = await res.json();
-        
+
         if (data.success && data.paired) {
+          if (pollInterval) { clearInterval(pollInterval); pollInterval = null; }
           document.getElementById('sessionOutput').textContent = data.sessionId;
           showStep(4);
         } else {
-          document.getElementById('checkBtn').disabled = false;
-          document.getElementById('checkBtn').textContent = 'Check if Paired';
-          alert('Not paired yet. Enter the code in WhatsApp and try again.');
+          // Still waiting — update status text
+          const elapsed = Math.floor((Date.now() - pairingStartTime) / 1000);
+          document.getElementById('statusText').textContent = `Waiting for pairing... (${elapsed}s) Enter the code in WhatsApp now`;
         }
       } catch (err) {
-        document.getElementById('checkBtn').disabled = false;
-        document.getElementById('checkBtn').textContent = 'Check if Paired';
-        alert('Error: ' + err.message);
+        console.error('Pair status check failed:', err.message);
       }
     }
 
