@@ -41,9 +41,31 @@ export default async (req, res) => {
       printQRInTerminal: false,
       logger: pino({ level: 'silent' }),
       browser: ['PYPPER MD', 'Chrome', '1.0.0'],
+      keepAlive: true,
     });
 
-    const pairingCode = await sock.requestPairingCode(jid);
+    // Retry pairing code generation — WhatsApp sometimes closes the first connection
+    let pairingCode = null;
+    let lastError = null;
+    const maxRetries = 3;
+
+    for (let attempt = 1; attempt <= maxRetries; attempt++) {
+      try {
+        pairingCode = await sock.requestPairingCode(jid);
+        break;
+      } catch (err) {
+        lastError = err;
+        console.log(`[PAIR] Attempt ${attempt}/${maxRetries} failed: ${err.message}`);
+        if (attempt < maxRetries) {
+          await new Promise(r => setTimeout(r, 2000 * attempt));
+          try { sock.end(undefined); } catch (_) {}
+        }
+      }
+    }
+
+    if (!pairingCode) {
+      throw lastError || new Error('Connection closed while pairing');
+    }
     
     const sessionId = `pair_${cleanNumber}_${Date.now()}`;
     sessions.set(sessionId, { 
