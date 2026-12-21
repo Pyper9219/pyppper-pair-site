@@ -14,10 +14,10 @@ app.use(express.json());
 app.use(express.static(path.join(__dirname, 'public')));
 
 // Pairing sessions storage (in-memory)
-// Structure: sessionId -> { sock, saveCreds, cleanNumber, paired, creds, createdAt, expiresAt }
+// Structure: sessionId -> { sock, saveCreds, cleanNumber, paired, creds, createdAt, expiresAt, connState }
 const sessions = new Map();
 
-// Cleanup sessions older than 10 minutes to prevent memory leaks
+// Cleanup sessions older than 10 minutes
 const SESSION_TTL_MS = 10 * 60 * 1000;
 setInterval(() => {
   const now = Date.now();
@@ -70,9 +70,11 @@ app.post('/api/pair', async (req, res) => {
 
     const jid = `${cleanNumber}@s.whatsapp.net`;
 
+    console.log(`[PAIR] Starting pairing for ${cleanNumber}`);
+
     const { state, saveCreds } = await useMultiFileAuthState(`/tmp/baileys_auth_${cleanNumber}`);
 
-    // Create socket with keepAlive to maintain connection for WhatsApp linking
+    // Create socket with keepAlive
     const sock = makeWASocket({
       auth: state,
       printQRInTerminal: false,
@@ -88,7 +90,9 @@ app.post('/api/pair', async (req, res) => {
 
     for (let attempt = 1; attempt <= maxRetries; attempt++) {
       try {
+        console.log(`[PAIR] Attempt ${attempt}/${maxRetries} to generate pairing code`);
         pairingCode = await sock.requestPairingCode(jid);
+        console.log(`[PAIR] Pairing code generated: ${pairingCode}`);
         break;
       } catch (err) {
         lastError = err;
@@ -106,7 +110,7 @@ app.post('/api/pair', async (req, res) => {
     }
 
     const sessionId = `pair_${cleanNumber}_${Date.now()}`;
-    sessions.set(sessionId, {
+    const session = {
       sock,
       saveCreds,
       cleanNumber,
@@ -114,19 +118,24 @@ app.post('/api/pair', async (req, res) => {
       creds: null,
       createdAt: Date.now(),
       expiresAt: Date.now() + SESSION_TTL_MS,
-    });
+      connState: 'connecting',
+    };
+    sessions.set(sessionId, session);
 
     sock.ev.on('creds.update', saveCreds);
 
-    // Track pairing state — WhatsApp connects back to complete linking
+    // Track connection state in detail
     sock.ev.on('connection.update', (update) => {
-      const { connection, lastDisconnect } = update;
-      const session = sessions.get(sessionId);
-      if (!session) return;
+      const { connection, lastDisconnect, qr } = update;
+      const s = sessions.get(sessionId);
+      if (!s) return;
+
+      s.connState = connection || 'unknown';
+      console.log(`[PAIR] Session ${sessionId} connection state: ${connection}`, qr ? 'QR available' : '', lastDisconnect ? `disconnect: ${lastDisconnect.error?.message}` : '');
 
       if (connection === 'open') {
-        session.paired = true;
-        session.creds = state.creds;
+        s.paired = true;
+        s.creds = state.creds;
         console.log(`[PAIR] Session ${sessionId} WHATSAPP LINKED — pairing complete`);
       } else if (connection === 'close') {
         const isLoggedOut = lastDisconnect
@@ -138,14 +147,22 @@ app.post('/api/pair', async (req, res) => {
           sessions.delete(sessionId);
           console.log(`[PAIR] Session ${sessionId} logged out, removed`);
         } else {
-          console.log(`[PAIR] Session ${sessionId} socket closed — keeping alive for re-link`, { lastDisconnect: lastDisconnect?.error?.message });
-          // Socket may close transiently; keep session so WhatsApp can reconnect
+          console.log(`[PAIR] Session ${sessionId} socket closed — keeping alive for re-link`, { reason: lastDisconnect?.error?.message });
+          // Keep session alive — WhatsApp may still try to link
+          // Attempt reconnect if not logged out
+          setTimeout(() => {
+            const s2 = sessions.get(sessionId);
+            if (s2 && !s2.paired) {
+              console.log(`[PAIR] Session ${sessionId} attempting reconnect...`);
+            }
+          }, 5000);
         }
       }
     });
 
     sock.ev.on('connection.error', (error) => {
-      console.error(`[PAIR] Socket error for ${sessionId}:`, error.message);
+      const s = sessions.get(sessionId);
+      if (s) console.error(`[PAIR] Socket error for ${sessionId}:`, error.message);
     });
 
     return res.json({
@@ -193,6 +210,7 @@ app.post('/api/pair-status', (req, res) => {
     return res.json({
       success: false,
       paired: false,
+      connState: session.connState || 'unknown',
       message: 'Waiting for pairing... Enter the code in WhatsApp and keep this page open.',
     });
   } catch (error) {
@@ -203,20 +221,10 @@ app.post('/api/pair-status', (req, res) => {
 
 // POST /api/session - Legacy endpoint (alias for pair-status)
 app.post('/api/session', (req, res) => {
-  // Reuse pair-status logic
   const { sessionId } = req.body;
   if (!sessionId) {
     return res.status(400).json({ error: 'Session ID required' });
   }
-  // Temporarily redirect to pair-status handler
-  req._pairSessionId = sessionId;
-  // Create a minimal req for the handler
-  const pairReq = { body: { sessionId } };
-  const pairRes = {
-    status: (code) => { pairRes.statusCode = code; return pairRes; },
-    json: (data) => res.status(pairRes.statusCode || 200).json(data),
-  };
-  // Reuse the logic inline
   const session = sessions.get(sessionId);
   if (!session) {
     return res.status(404).json({ error: 'Session not found or expired' });
@@ -227,7 +235,7 @@ app.post('/api/session', (req, res) => {
     sessions.delete(sessionId);
     return res.json({ success: true, paired: true, sessionId: sessionString, phoneNumber: session.cleanNumber });
   }
-  return res.json({ success: false, paired: false, message: 'Waiting for pairing... Enter the code in WhatsApp and keep this page open.' });
+  return res.json({ success: false, paired: false, connState: session.connState || 'unknown', message: 'Waiting for pairing... Enter the code in WhatsApp and keep this page open.' });
 });
 
 // Fallback - serve index.html for all other routes

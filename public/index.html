@@ -82,8 +82,15 @@
           <li>Enter the code above: <strong id="codeForInstructions"></strong></li>
         </ol>
       </div>
+      <div class="connection-status" id="connectionStatus" style="margin: 15px 0; padding: 12px; background: rgba(255,255,255,0.05); border-radius: 8px; font-size: 0.85rem; color: rgba(255,255,255,0.7);">
+        <div style="display:flex; align-items:center; gap:8px; margin-bottom:6px;">
+          <span style="width:8px;height:8px;background:#fbbf24;border-radius:50%;display:inline-block;"></span>
+          <span id="connStateText">Socket connecting...</span>
+        </div>
+        <div id="connDetail" style="font-size:0.75rem;color:rgba(255,255,255,0.5);">Waiting for WhatsApp connection...</div>
+      </div>
       <button class="btn btn-primary" id="checkBtn" onclick="checkPairStatus()">Check Status</button>
-      <div style="margin-top: 15px; color: rgba(255,255,255,0.5); font-size: 0.85rem;">Waiting for you to enter the code in WhatsApp...</div>
+      <div style="margin-top: 15px; color: rgba(255,255,255,0.5); font-size: 0.85rem;">Enter the code in WhatsApp now — pairing code expires in 10 minutes</div>
     </div>
 
     <!-- Step 4: Success - Show Session ID -->
@@ -166,9 +173,33 @@
           document.getElementById('sessionOutput').textContent = data.sessionId;
           showStep(4);
         } else {
-          // Still waiting — update status text
+          // Still waiting — update status text and connection state
           const elapsed = Math.floor((Date.now() - pairingStartTime) / 1000);
           document.getElementById('statusText').textContent = `Waiting for pairing... (${elapsed}s) Enter the code in WhatsApp now`;
+          
+          // Update connection status indicator
+          const connState = data.connState || 'unknown';
+          const connText = document.getElementById('connStateText');
+          const connDetail = document.getElementById('connDetail');
+          const connDot = connText.previousElementSibling;
+          
+          if (connState === 'open') {
+            connText.textContent = 'Socket connected — ready for WhatsApp';
+            connDot.style.background = '#22c55e';
+            connDetail.textContent = 'Enter the code in WhatsApp now';
+          } else if (connState === 'close') {
+            connText.textContent = 'Socket reconnecting...';
+            connDot.style.background = '#f59e0b';
+            connDetail.textContent = 'Reconnecting to WhatsApp servers...';
+          } else if (connState === 'connecting') {
+            connText.textContent = 'Connecting to WhatsApp...';
+            connDot.style.background = '#fbbf24';
+            connDetail.textContent = 'Establishing connection for pairing';
+          } else {
+            connText.textContent = `Socket state: ${connState}`;
+            connDot.style.background = '#fbbf24';
+            connDetail.textContent = 'Waiting for WhatsApp connection...';
+          }
         }
       } catch (err) {
         console.error('Pair status check failed:', err.message);
