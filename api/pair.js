@@ -35,35 +35,38 @@ export default async (req, res) => {
     const jid = `${cleanNumber}@s.whatsapp.net`;
 
     const { state, saveCreds } = await useMultiFileAuthState(`/tmp/baileys_auth_${cleanNumber}`);
-    
-    const sock = makeWASocket({
-      auth: state,
-      printQRInTerminal: false,
-      logger: pino({ level: 'silent' }),
-      browser: ['PYPPER MD', 'Chrome', '1.0.0'],
-      keepAlive: true,
-    });
 
     // Retry pairing code generation — WhatsApp sometimes closes the first connection
+    // A fresh socket is created for each attempt since a failed socket can't be reused
     let pairingCode = null;
     let lastError = null;
+    let sock = null;
     const maxRetries = 3;
 
     for (let attempt = 1; attempt <= maxRetries; attempt++) {
       try {
+        sock = makeWASocket({
+          auth: state,
+          printQRInTerminal: false,
+          logger: pino({ level: 'silent' }),
+          browser: ['PYPPER MD', 'Chrome', '1.0.0'],
+          keepAlive: true,
+        });
+
         pairingCode = await sock.requestPairingCode(jid);
-        break;
+        break; // success — exit retry loop
       } catch (err) {
         lastError = err;
         console.log(`[PAIR] Attempt ${attempt}/${maxRetries} failed: ${err.message}`);
+        try { sock?.end(undefined); } catch (_) {}
+        sock = null;
         if (attempt < maxRetries) {
-          await new Promise(r => setTimeout(r, 2000 * attempt));
-          try { sock.end(undefined); } catch (_) {}
+          await new Promise(r => setTimeout(r, 2000 * attempt)); // backoff before next attempt
         }
       }
     }
 
-    if (!pairingCode) {
+    if (!pairingCode || !sock) {
       throw lastError || new Error('Connection closed while pairing');
     }
     
