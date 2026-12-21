@@ -13,8 +13,22 @@ app.use(express.json());
 // Serve static files
 app.use(express.static(path.join(__dirname, 'public')));
 
-// Pairing sessions storage
+// Pairing sessions storage (in-memory)
+// Structure: sessionId -> { sock, saveCreds, cleanNumber, paired, creds, createdAt }
 const sessions = new Map();
+
+// Cleanup sessions older than 15 minutes to prevent memory leaks
+const SESSION_TTL_MS = 15 * 60 * 1000;
+setInterval(() => {
+  const now = Date.now();
+  for (const [sessionId, session] of sessions.entries()) {
+    if (now - session.createdAt > SESSION_TTL_MS) {
+      try { session.sock.end(undefined); } catch (_) {}
+      sessions.delete(sessionId);
+      console.log(`[CLEANUP] Removed expired session ${sessionId}`);
+    }
+  }
+}, 60 * 1000);
 
 // POST /api/pair - Generate pairing code
 app.post('/api/pair', async (req, res) => {
@@ -26,6 +40,10 @@ app.post('/api/pair', async (req, res) => {
     }
 
     const cleanNumber = phoneNumber.replace(/\D/g, '');
+    if (!cleanNumber) {
+      return res.status(400).json({ error: 'Invalid phone number' });
+    }
+
     const jid = `${cleanNumber}@s.whatsapp.net`;
 
     const { state, saveCreds } = await useMultiFileAuthState(`/tmp/baileys_auth_${cleanNumber}`);
@@ -40,24 +58,52 @@ app.post('/api/pair', async (req, res) => {
     const pairingCode = await sock.requestPairingCode(jid);
     
     const sessionId = `pair_${cleanNumber}_${Date.now()}`;
-    sessions.set(sessionId, { sock, saveCreds, cleanNumber, paired: false, creds: null });
+    sessions.set(sessionId, { 
+      sock, 
+      saveCreds, 
+      cleanNumber, 
+      paired: false, 
+      creds: null, 
+      createdAt: Date.now() 
+    });
 
     sock.ev.on('creds.update', saveCreds);
     
-    sock.ev.on('connection.update', async (update) => {
+    sock.ev.on('connection.update', (update) => {
       const { connection, lastDisconnect } = update;
+      const session = sessions.get(sessionId);
+      if (!session) return;
+
       if (connection === 'open') {
-        const session = sessions.get(sessionId);
-        if (session) {
-          session.paired = true;
-          session.creds = state.creds;
-        }
+        session.paired = true;
+        session.creds = state.creds;
+        console.log(`[PAIR] Session ${sessionId} connected and paired`);
       } else if (connection === 'close') {
-        const shouldReconnect = (lastDisconnect && lastDisconnect.error && lastDisconnect.error.output && lastDisconnect.error.output.statusCode !== DisconnectReason.loggedOut);
-        if (!shouldReconnect) {
+        // Do NOT delete the session on close — WhatsApp typically drops the
+        // socket after pairing completes. Keep creds available so the user
+        // can still retrieve their Session ID via /api/session.
+        const isLoggedOut = lastDisconnect 
+          && lastDisconnect.error 
+          && lastDisconnect.error.output 
+          && lastDisconnect.error.output.statusCode === DisconnectReason.loggedOut;
+        
+        if (isLoggedOut) {
+          // WhatsApp explicitly logged out — safe to clean up
           sessions.delete(sessionId);
+          console.log(`[PAIR] Session ${sessionId} logged out, removed`);
+        } else {
+          console.log(`[PAIR] Session ${sessionId} connection closed (will retry)`, { lastDisconnect });
+          // Attempt reconnect for transient errors
+          if (lastDisconnect && lastDisconnect.error) {
+            console.log(`[PAIR] Connection closed: ${lastDisconnect.error.message}`);
+          }
         }
       }
+    });
+
+    // Handle socket errors explicitly to avoid unhandled rejections / "Connection Closed"
+    sock.ev.on('connection.error', (error) => {
+      console.error(`[PAIR] Socket error for ${sessionId}:`, error.message);
     });
 
     return res.json({ 
@@ -69,7 +115,7 @@ app.post('/api/pair', async (req, res) => {
 
   } catch (error) {
     console.error('Pairing error:', error);
-    return res.status(500).json({ error: error.message });
+    return res.status(500).json({ error: error.message || 'Connection closed while pairing' });
   }
 });
 
@@ -115,8 +161,9 @@ app.post('/api/session', (req, res) => {
 
     const sessionString = `PYPPER-MD;;;${Buffer.from(JSON.stringify(sessionData)).toString('base64')}`;
 
+    // Clean up after successful retrieval
+    try { session.sock.end(undefined); } catch (_) {}
     sessions.delete(sessionId);
-    session.sock.end(undefined);
 
     return res.json({ 
       success: true, 

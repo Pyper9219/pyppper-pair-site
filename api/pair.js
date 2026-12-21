@@ -3,6 +3,18 @@ import { makeWASocket, useMultiFileAuthState, DisconnectReason } from '@whiskeys
 
 const sessions = new Map();
 
+// Cleanup sessions older than 15 minutes
+const SESSION_TTL_MS = 15 * 60 * 1000;
+setInterval(() => {
+  const now = Date.now();
+  for (const [sessionId, session] of sessions.entries()) {
+    if (now - session.createdAt > SESSION_TTL_MS) {
+      try { session.sock.end(undefined); } catch (_) {}
+      sessions.delete(sessionId);
+    }
+  }
+}, 60 * 1000);
+
 export default async (req, res) => {
   if (req.method !== 'POST') {
     return res.status(405).json({ error: 'Method not allowed' });
@@ -16,6 +28,10 @@ export default async (req, res) => {
 
   try {
     const cleanNumber = phoneNumber.replace(/\D/g, '');
+    if (!cleanNumber) {
+      return res.status(400).json({ error: 'Invalid phone number' });
+    }
+
     const jid = `${cleanNumber}@s.whatsapp.net`;
 
     const { state, saveCreds } = await useMultiFileAuthState(`/tmp/baileys_auth_${cleanNumber}`);
@@ -30,24 +46,40 @@ export default async (req, res) => {
     const pairingCode = await sock.requestPairingCode(jid);
     
     const sessionId = `pair_${cleanNumber}_${Date.now()}`;
-    sessions.set(sessionId, { sock, saveCreds, cleanNumber, paired: false, creds: null });
+    sessions.set(sessionId, { 
+      sock, 
+      saveCreds, 
+      cleanNumber, 
+      paired: false, 
+      creds: null, 
+      createdAt: Date.now() 
+    });
 
     sock.ev.on('creds.update', saveCreds);
     
-    sock.ev.on('connection.update', async (update) => {
+    sock.ev.on('connection.update', (update) => {
       const { connection, lastDisconnect } = update;
+      const session = sessions.get(sessionId);
+      if (!session) return;
+
       if (connection === 'open') {
-        const session = sessions.get(sessionId);
-        if (session) {
-          session.paired = true;
-          session.creds = state.creds;
-        }
+        session.paired = true;
+        session.creds = state.creds;
       } else if (connection === 'close') {
-        const shouldReconnect = (lastDisconnect && lastDisconnect.error && lastDisconnect.error.output && lastDisconnect.error.output.statusCode !== DisconnectReason.loggedOut);
-        if (!shouldReconnect) {
+        // Keep session on close so creds can still be retrieved via /api/session
+        const isLoggedOut = lastDisconnect 
+          && lastDisconnect.error 
+          && lastDisconnect.error.output 
+          && lastDisconnect.error.output.statusCode === DisconnectReason.loggedOut;
+        
+        if (isLoggedOut) {
           sessions.delete(sessionId);
         }
       }
+    });
+
+    sock.ev.on('connection.error', (error) => {
+      console.error(`[PAIR] Socket error for ${sessionId}:`, error.message);
     });
 
     return res.json({ 
@@ -59,6 +91,6 @@ export default async (req, res) => {
 
   } catch (error) {
     console.error('Pairing error:', error);
-    return res.status(500).json({ error: error.message });
+    return res.status(500).json({ error: error.message || 'Connection closed while pairing' });
   }
 };

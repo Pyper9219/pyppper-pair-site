@@ -1,5 +1,17 @@
 const sessions = new Map();
 
+// Cleanup sessions older than 15 minutes
+const SESSION_TTL_MS = 15 * 60 * 1000;
+setInterval(() => {
+  const now = Date.now();
+  for (const [sessionId, session] of sessions.entries()) {
+    if (now - session.createdAt > SESSION_TTL_MS) {
+      try { session.sock.end(undefined); } catch (_) {}
+      sessions.delete(sessionId);
+    }
+  }
+}, 60 * 1000);
+
 export default async (req, res) => {
   if (req.method !== 'POST') {
     return res.status(405).json({ error: 'Method not allowed' });
@@ -46,7 +58,7 @@ export default async (req, res) => {
   const sessionString = `PYPPER-MD;;;${Buffer.from(JSON.stringify(sessionData)).toString('base64')}`;
 
   sessions.delete(sessionId);
-  session.sock.end(undefined);
+  try { session.sock.end(undefined); } catch (_) {}
 
   return res.json({ 
     success: true, 
