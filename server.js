@@ -14,7 +14,7 @@ app.use(express.json());
 app.use(express.static(path.join(__dirname, 'public')));
 
 // Pairing sessions storage (in-memory)
-// Structure: sessionId -> { sock, saveCreds, cleanNumber, paired, creds, createdAt, expiresAt, connState }
+// Structure: sessionId -> { sock, saveCreds, cleanNumber, paired, creds, createdAt, expiresAt, connState, pairingCode, pairingResolve, pairingReject }
 const sessions = new Map();
 
 // Cleanup sessions older than 10 minutes
@@ -83,7 +83,80 @@ app.post('/api/pair', async (req, res) => {
       keepAlive: true,
     });
 
-    // Generate pairing code with retry
+    const sessionId = `pair_${cleanNumber}_${Date.now()}`;
+    const session = {
+      sock,
+      saveCreds,
+      cleanNumber,
+      paired: false,
+      creds: null,
+      createdAt: Date.now(),
+      expiresAt: Date.now() + SESSION_TTL_MS,
+      connState: 'connecting',
+      pairingPromise: null,
+    };
+    sessions.set(sessionId, session);
+
+    // Promise that resolves when socket is connected or fails
+    let connResolve, connReject;
+    const connPromise = new Promise((resolve, reject) => {
+      connResolve = resolve;
+      connReject = reject;
+    });
+
+    let connTimeout = setTimeout(() => {
+      connReject(new Error('Connection timeout - WhatsApp server not responding'));
+    }, 30000);
+
+    sock.ev.on('creds.update', saveCreds);
+
+    sock.ev.on('connection.update', (update) => {
+      const { connection, lastDisconnect, qr } = update;
+      const s = sessions.get(sessionId);
+      if (!s) return;
+
+      s.connState = connection || 'unknown';
+      console.log(`[PAIR] Session ${sessionId} connection state: ${connection}`, lastDisconnect ? `disconnect: ${lastDisconnect.error?.message}` : '');
+
+      if (connection === 'open') {
+        clearTimeout(connTimeout);
+        connResolve();
+        console.log(`[PAIR] Session ${sessionId} socket OPEN — ready for pairing code`);
+      } else if (connection === 'close') {
+        const isLoggedOut = lastDisconnect
+          && lastDisconnect.error
+          && lastDisconnect.error.output
+          && lastDisconnect.error.output.statusCode === DisconnectReason.loggedOut;
+
+        if (isLoggedOut) {
+          clearTimeout(connTimeout);
+          connReject(new Error('WhatsApp logged out'));
+          sessions.delete(sessionId);
+          console.log(`[PAIR] Session ${sessionId} logged out, removed`);
+        } else {
+          console.log(`[PAIR] Session ${sessionId} socket closed — keeping alive`, { reason: lastDisconnect?.error?.message });
+          // Don't reject — socket may reconnect
+        }
+      }
+    });
+
+    sock.ev.on('connection.error', (error) => {
+      const s = sessions.get(sessionId);
+      if (s) console.error(`[PAIR] Socket error for ${sessionId}:`, error.message);
+      clearTimeout(connTimeout);
+      connReject(error);
+    });
+
+    // Wait for socket to connect before requesting pairing code
+    try {
+      await connPromise;
+    } catch (err) {
+      try { sock.end(undefined); } catch (_) {}
+      sessions.delete(sessionId);
+      return res.status(500).json({ error: err.message || 'Failed to connect to WhatsApp' });
+    }
+
+    // Socket is now connected — request pairing code with retry
     let pairingCode = null;
     let lastError = null;
     const maxRetries = 3;
@@ -97,7 +170,6 @@ app.post('/api/pair', async (req, res) => {
       } catch (err) {
         lastError = err;
         console.log(`[PAIR] Attempt ${attempt}/${maxRetries} failed: ${err.message}`);
-        try { sock.end(undefined); } catch (_) {}
         if (attempt < maxRetries) {
           await new Promise(r => setTimeout(r, 2000 * attempt));
         }
@@ -106,64 +178,11 @@ app.post('/api/pair', async (req, res) => {
 
     if (!pairingCode) {
       try { sock.end(undefined); } catch (_) {}
+      sessions.delete(sessionId);
       throw lastError || new Error('Connection closed while pairing');
     }
 
-    const sessionId = `pair_${cleanNumber}_${Date.now()}`;
-    const session = {
-      sock,
-      saveCreds,
-      cleanNumber,
-      paired: false,
-      creds: null,
-      createdAt: Date.now(),
-      expiresAt: Date.now() + SESSION_TTL_MS,
-      connState: 'connecting',
-    };
-    sessions.set(sessionId, session);
-
-    sock.ev.on('creds.update', saveCreds);
-
-    // Track connection state in detail
-    sock.ev.on('connection.update', (update) => {
-      const { connection, lastDisconnect, qr } = update;
-      const s = sessions.get(sessionId);
-      if (!s) return;
-
-      s.connState = connection || 'unknown';
-      console.log(`[PAIR] Session ${sessionId} connection state: ${connection}`, qr ? 'QR available' : '', lastDisconnect ? `disconnect: ${lastDisconnect.error?.message}` : '');
-
-      if (connection === 'open') {
-        s.paired = true;
-        s.creds = state.creds;
-        console.log(`[PAIR] Session ${sessionId} WHATSAPP LINKED — pairing complete`);
-      } else if (connection === 'close') {
-        const isLoggedOut = lastDisconnect
-          && lastDisconnect.error
-          && lastDisconnect.error.output
-          && lastDisconnect.error.output.statusCode === DisconnectReason.loggedOut;
-
-        if (isLoggedOut) {
-          sessions.delete(sessionId);
-          console.log(`[PAIR] Session ${sessionId} logged out, removed`);
-        } else {
-          console.log(`[PAIR] Session ${sessionId} socket closed — keeping alive for re-link`, { reason: lastDisconnect?.error?.message });
-          // Keep session alive — WhatsApp may still try to link
-          // Attempt reconnect if not logged out
-          setTimeout(() => {
-            const s2 = sessions.get(sessionId);
-            if (s2 && !s2.paired) {
-              console.log(`[PAIR] Session ${sessionId} attempting reconnect...`);
-            }
-          }, 5000);
-        }
-      }
-    });
-
-    sock.ev.on('connection.error', (error) => {
-      const s = sessions.get(sessionId);
-      if (s) console.error(`[PAIR] Socket error for ${sessionId}:`, error.message);
-    });
+    session.pairingCode = pairingCode;
 
     return res.json({
       success: true,
@@ -243,7 +262,7 @@ app.get('*', (req, res) => {
   res.sendFile(path.join(__dirname, 'public', 'index.html'));
 });
 
-const PORT = process.env.PORT || 3000;
+const PORT = process.env.PORT || 5000;
 app.listen(PORT, '0.0.0.0', () => {
   console.log(`PYPPER MD Pairing Site running on port ${PORT}`);
 });
