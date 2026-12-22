@@ -3,8 +3,13 @@ services:
     name: pyppper-pair-site
     runtime: node
     plan: free
+    region: oregon
+    autoDeploy: true
+    healthCheckPath: /health
     buildCommand: npm install --legacy-peer-deps
     startCommand: node server.js
     envVars:
       - key: NODE_ENV
         value: production
+      - key: NODE_VERSION
+        value: 20.x

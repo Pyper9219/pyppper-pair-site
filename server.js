@@ -1,7 +1,7 @@
 import express from 'express';
 import path from 'path';
 import { fileURLToPath } from 'url';
-import { makeWASocket, useMultiFileAuthState, DisconnectReason } from '@whiskeysockets/baileys';
+import { makeWASocket, useMultiFileAuthState, DisconnectReason, fetchLatestBaileysVersion } from '@whiskeysockets/baileys';
 import pino from 'pino';
 
 const __filename = fileURLToPath(import.meta.url);
@@ -54,6 +54,11 @@ function cleanupSession(session) {
   try { session.sock.end(undefined); } catch (_) {}
 }
 
+// Health check endpoint for Render
+app.get('/health', (req, res) => {
+  res.json({ status: 'ok', timestamp: Date.now(), sessions: sessions.size });
+});
+
 // POST /api/pair - Generate pairing code
 app.post('/api/pair', async (req, res) => {
   try {
@@ -72,15 +77,38 @@ app.post('/api/pair', async (req, res) => {
 
     console.log(`[PAIR] Starting pairing for ${cleanNumber}`);
 
+    // Fetch latest Baileys version for compatibility
+    const { version, isLatest } = await fetchLatestBaileysVersion();
+    console.log(`[PAIR] Using Baileys version: ${version.join('.')} (latest: ${isLatest})`);
+
     const { state, saveCreds } = await useMultiFileAuthState(`/tmp/baileys_auth_${cleanNumber}`);
 
-    // Create socket with keepAlive
+    // Check if already authenticated (existing session)
+    if (state.creds && state.creds.registered) {
+      console.log(`[PAIR] Already authenticated for ${cleanNumber}, returning existing session`);
+      const sessionString = buildSessionString(state.creds, cleanNumber);
+      return res.json({
+        success: true,
+        paired: true,
+        sessionId: sessionString,
+        phoneNumber: cleanNumber,
+        message: 'Already paired — returning existing session',
+      });
+    }
+
+    // Create socket with keepAlive and proper configuration for Render
     const sock = makeWASocket({
       auth: state,
       printQRInTerminal: false,
       logger: pino({ level: 'silent' }),
       browser: ['PYPPER MD', 'Chrome', '1.0.0'],
-      keepAlive: true,
+      keepAliveIntervalMs: 10000, // Send keep-alive every 10 seconds
+      // Increase timeouts for Render cold starts
+      connectTimeoutMs: 60000,
+      defaultQueryTimeoutMs: 60000,
+      // Handle network issues
+      retryRequestDelayMs: 500,
+      maxMsgRetryCount: 3,
     });
 
     const sessionId = `pair_${cleanNumber}_${Date.now()}`;
@@ -104,9 +132,10 @@ app.post('/api/pair', async (req, res) => {
       connReject = reject;
     });
 
+    // Longer timeout for Render cold starts (60 seconds)
     let connTimeout = setTimeout(() => {
-      connReject(new Error('Connection timeout - WhatsApp server not responding'));
-    }, 30000);
+      connReject(new Error('Connection timeout - WhatsApp server not responding (Render cold start?)'));
+    }, 60000);
 
     sock.ev.on('creds.update', saveCreds);
 
@@ -143,8 +172,11 @@ app.post('/api/pair', async (req, res) => {
     sock.ev.on('connection.error', (error) => {
       const s = sessions.get(sessionId);
       if (s) console.error(`[PAIR] Socket error for ${sessionId}:`, error.message);
-      clearTimeout(connTimeout);
-      connReject(error);
+      // Only reject if we haven't connected yet
+      if (s && s.connState !== 'open') {
+        clearTimeout(connTimeout);
+        connReject(error);
+      }
     });
 
     // Wait for socket to connect before requesting pairing code
@@ -213,6 +245,12 @@ app.post('/api/pair-status', (req, res) => {
       return res.status(404).json({ error: 'Session not found or expired' });
     }
 
+    // Check if creds are available (pairing completed)
+    if (session.sock.authState.creds && session.sock.authState.creds.registered) {
+      session.paired = true;
+      session.creds = session.sock.authState.creds;
+    }
+
     if (session.paired && session.creds) {
       const sessionString = buildSessionString(session.creds, session.cleanNumber);
       cleanupSession(session);
@@ -248,6 +286,13 @@ app.post('/api/session', (req, res) => {
   if (!session) {
     return res.status(404).json({ error: 'Session not found or expired' });
   }
+  
+  // Check if creds are available (pairing completed)
+  if (session.sock.authState.creds && session.sock.authState.creds.registered) {
+    session.paired = true;
+    session.creds = session.sock.authState.creds;
+  }
+  
   if (session.paired && session.creds) {
     const sessionString = buildSessionString(session.creds, session.cleanNumber);
     cleanupSession(session);
